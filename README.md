@@ -20,6 +20,8 @@ Every pull request runs `.github/workflows/ci.yml`. Its two jobs must pass befor
 - **Test, lint, and build** runs the type check, lint, tests, and build, then loads every page in Chrome with the security headers on.
 - **Docker image** builds the container and checks its pages, redirects, 404s, and headers.
 
+After both pass on a push to `main`, **Deploy to Lightsail** updates svaiontech.com (see Deploying to Lightsail).
+
 `main` only changes through pull requests. Node.js is pinned in `.node-version`, which CI and Cloudflare Pages read; the Dockerfile must match it.
 
 ## Docker
@@ -109,3 +111,27 @@ In the Cloudflare dashboard for svaiontech.com:
 - **Rocket Loader: off.** It rewrites script tags, which breaks the script hashes.
 - **Web Analytics auto-injection: off,** unless the CSP and the privacy notice are updated for it.
 - **HSTS:** already sent by `_headers`. Don't add includeSubDomains or preload in the zone settings.
+
+## Deploying to Lightsail
+
+svaiontech.com runs on the Lightsail instance `Svaion_Ubuntu_Singapore-1a` (static IP 47.128.209.168, Singapore):
+- the container from `compose.yaml`, built from a clone of this repo in `/home/ubuntu/svaion-site`;
+- Caddy in front, which serves HTTPS for `svaiontech.com` and redirects `www` to it (`/etc/caddy/Caddyfile`);
+- Cloudflare in front of Caddy: both `A` records proxied, SSL/TLS mode Full (strict).
+
+Every push to `main` that passes CI deploys itself. The **Deploy to Lightsail** job SSHes in with a key that can do one thing: run `tools/deploy/update-server.sh` with the tested commit. The script fast-forwards the clone, rebuilds, and waits for the new container to report healthy. If the build or tests fail, the old container keeps serving. The job then checks that the live site answers.
+
+The job reads three secrets from the `production` environment (Settings → Environments):
+- `DEPLOY_HOST`: `47.128.209.168`.
+- `DEPLOY_KNOWN_HOSTS`: the server's host key, from `ssh-keyscan -t ed25519 47.128.209.168`. Check its fingerprint against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server.
+- `DEPLOY_SSH_KEY`: the private half of a key used only for deploys.
+
+Its public half goes on its own line in the server's `~/.ssh/authorized_keys`, pinned to the script:
+
+```
+command="/home/ubuntu/svaion-site/tools/deploy/update-server.sh",restrict ssh-ed25519 AAAA… github-deploy
+```
+
+To deploy by hand, or after changing the server: `cd ~/svaion-site && git pull && docker compose up --build -d --wait`.
+To roll back, revert the commit on `main`; the revert deploys like any other change.
+Once a month, run `docker compose build --pull && docker compose up -d --wait` to pick up nginx and Alpine security fixes.
